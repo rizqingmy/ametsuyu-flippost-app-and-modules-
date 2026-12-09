@@ -1,0 +1,89 @@
+name: Build Magisk Module & Cover App
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build modem daemon (arm64)
+        run: |
+          chmod +x tools/build-daemon.sh
+          ./tools/build-daemon.sh
+          mkdir -p magisk/daemon
+          cp dist/zflip5-modemd magisk/daemon/zflip5-modemd
+
+      - name: Build tether helper
+        run: |
+          if [ -f tools/build-tether.sh ]; then
+            chmod +x tools/build-tether.sh
+            ./tools/build-tether.sh || echo "tether build skipped or failed"
+          fi
+
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p dist
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > dist/debug.keystore
+          else
+            keytool -genkeypair -v \
+              -keystore dist/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build cover-screen APK
+        run: |
+          cd helper/cover-app
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          mkdir -p ../../dist ../../magisk/app
+          cp app/build/outputs/apk/release/app-release.apk ../../dist/zflip5-kiosk.apk
+          cp ../../dist/zflip5-kiosk.apk ../../magisk/app/zflip5-kiosk.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          VC=$("$BT/aapt2" dump badging ../../dist/zflip5-kiosk.apk | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          echo "${VC:-2}" > ../../magisk/app/versionCode
+
+      - name: Package Magisk module
+        run: |
+          chmod +x tools/package-module.sh
+          ./tools/package-module.sh --src magisk --out dist/ametsuyu-flippost-magisk.zip
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ametsuyu-flippost-artifacts
+          path: |
+            dist/ametsuyu-flippost-magisk.zip
+            dist/zflip5-kiosk.apk
+            dist/zflip5-modemd
