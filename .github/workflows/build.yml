@@ -51,7 +51,7 @@ jobs:
             keytool -genkeypair -v \
               -keystore dist/debug.keystore \
               -storepass android \
-              -alias androiddebugkey \
+              -alias zf5 \
               -keypass android \
               -keyalg RSA \
               -keysize 2048 \
